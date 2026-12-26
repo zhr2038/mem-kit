@@ -50,7 +50,7 @@ core = engine()
 import mem_windows_io as fs
 import mem_sessions as sessions
 
-core.VERSION += "-windows.1"
+core.VERSION += "-windows.2"
 core.RG_PATH = fs.RG
 core.CONF, core.CONF_DIR = str(CONFIG), str(CONFIG.parent)
 core.ALIAS_FILE = os.environ.get("MEM_ALIASES", str(CONFIG.with_name("aliases.tsv")))
@@ -64,6 +64,7 @@ codex_roots = [str(CODEX / "memories_v2"), str(CODEX / "memories")]
 if "MEM_CODEX_MEMORY" in os.environ:
     codex_roots = [os.environ["MEM_CODEX_MEMORY"]]
 core.REGISTRY["codex"].update(memory=codex_roots, instructions=str(CODEX / "AGENTS.md"))
+fs.CODEX_ROOTS.update(Path(p).resolve() for p in codex_roots)
 core.REGISTRY["antigravity"].update(
     memory=[str(base / name) for base in AGY for name in ("memory", "knowledge", "brain")],
     instructions=str(GEMINI / "AGENTS.md"))
@@ -88,6 +89,23 @@ def config():
     data = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("Expected an object in mem-config.json")
+    for key in ("agents", "projects", "session_agents"):
+        values = data.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+            raise ValueError(f"Expected a list of names or paths in {key}")
+    registry = data.get("stores", {})
+    if not isinstance(registry, dict):
+        raise ValueError("Expected a stores object in mem-config.json")
+    for key, record in registry.items():
+        if not isinstance(record, dict) or not all(isinstance(record.get(k), str) and record[k].strip()
+                                                  for k in ("path", "agent")):
+            raise ValueError(f"Invalid store {key}. Check its agent and path.")
+        if record["agent"] == "codex":
+            fs.CODEX_ROOTS.add(Path(core.resolve_config_path(record["path"])).resolve())
+    roots = data.get("session_roots", {})
+    if not isinstance(roots, dict) or not all(isinstance(v, list) and all(isinstance(p, str) for p in v)
+                                               for v in roots.values()):
+        raise ValueError("Invalid session_roots in mem-config.json")
     return data
 
 
@@ -105,13 +123,33 @@ def active_config():
 
 
 resolve_memory = core.resolve_stores
+diagnose_memory = core.compute_doctor
+
+
+def project_path(entry):
+    """Use the same key for relative components, case and Windows short names."""
+    path = Path(os.path.abspath(os.path.expandvars(os.path.expanduser(entry))))
+    return path if fs.redirected(path) else path.resolve()
+
+
+def doctor(conf, raw=False, deep=False):
+    result = diagnose_memory(conf, raw=raw, deep=deep)
+    missing = []
+    for entry in conf.get("projects", []):
+        root = project_path(entry)
+        if not root.is_dir() or fs.redirected(root):
+            missing.append(entry)
+            result["warnings"].append(core.L("项目路径不可用，已跳过", "Project unavailable, skipped")
+                                      + ": " + entry)
+    result["unavailable_projects"] = missing
+    return result
 
 
 def resolve_stores(conf, only=None):
     if conf.get("projects") and (not only or "project" in only):
         stores = dict(conf.get("stores", {}))
         for entry in conf["projects"]:
-            path = os.path.abspath(os.path.expandvars(os.path.expanduser(entry)))
+            path = str(project_path(entry))
             if os.path.isdir(path):
                 key = core.make_store_label("project", path, stores)
                 stores[key] = {"path": path, "agent": "project"}
@@ -121,6 +159,7 @@ def resolve_stores(conf, only=None):
 
 core.load_conf = active_config
 core.resolve_stores = resolve_stores
+core.compute_doctor = doctor
 
 
 def init(args):
@@ -170,25 +209,28 @@ def projects(args):
     entries = data.setdefault("projects", [])
     if args.cmd == "projects":
         for entry in entries:
-            root = Path(entry)
-            print(entry, "" if root.is_dir() else "[missing]")
+            root = project_path(entry)
+            print(entry, "" if root.is_dir() and not fs.redirected(root) else "[unavailable]")
         print("Registered projects:", len(entries))
         return
-    path = Path(args.path).expanduser().absolute()
+    path = project_path(args.path)
+    existing = {project_path(entry): entry for entry in entries}
     if args.cmd == "add-project":
         if not path.is_dir() or fs.redirected(path):
             raise ValueError(f"Invalid project directory: {path}")
-        if path not in map(Path, entries):
-            entries.append(str(path))
+        existing.setdefault(path, str(path))
     else:
-        if path not in map(Path, entries):
+        if path not in existing:
             raise ValueError(f"Project is not registered: {path}")
-        data["projects"] = [entry for entry in entries if Path(entry) != path]
+        del existing[path]
+    data["projects"] = list(existing.values())
     save(data)
     print(args.cmd, path)
 
 
-core.MARK = re.compile(r"<!-- mem(?:-windows|-kit)?:begin -->.*?<!-- mem(?:-windows|-kit)?:end -->", re.S)
+MARKER = re.compile(r"<!-- (mem(?:-windows|-kit)?):(begin|end) -->")
+core.MARK = re.compile("|".join(f"<!-- {name}:begin -->.*?<!-- {name}:end -->"
+                                for name in ("mem", "mem-windows", "mem-kit")), re.S)
 core.BLOCK = """<!-- mem-windows:begin -->
 ## Cross-agent local memory
 
@@ -229,17 +271,16 @@ def install(args):
     for name, path in targets:
         old = original(path)
         block = core.BLOCK.replace("\n", "\r\n") if "\r\n" in old else core.BLOCK
-        if core.MARK.search(old):
-            if len(core.MARK.findall(old)) != 1:
-                raise ValueError(f"Multiple rule blocks in {path}")
+        markers = MARKER.findall(old)
+        if markers:
+            if len(markers) != 2 or not core.MARK.search(old):
+                raise ValueError(f"Unpaired or repeated mem markers in {path}. No rules changed.")
             new = core.MARK.sub(lambda _: block, old)
         elif name in ("cursor", "shared"):
             if old:
                 raise ValueError(f"Existing custom skill at {path}")
             new = SKILL + block + "\n"
         else:
-            if re.search(r"<!-- mem(?:-windows|-kit)?:(?:begin|end) -->", old):
-                raise ValueError(f"Incomplete marker in {path}")
             new = old + ("\n\n" if old else "") + block + "\n"
         if new != old:
             changes[path] = new
@@ -247,8 +288,10 @@ def install(args):
         path = CLAUDE / "settings.json"
         old = original(path)
         data = json.loads(old.lstrip("\ufeff")) if old else {}
+        if not isinstance(data, dict) or not isinstance(data.get("permissions", {}), dict):
+            raise ValueError("Invalid Claude permissions object")
         allowed = data.setdefault("permissions", {}).setdefault("allow", [])
-        if not isinstance(allowed, list):
+        if not isinstance(allowed, list) or not all(isinstance(rule, str) for rule in allowed):
             raise ValueError("Invalid Claude allowlist")
         legacy = {"Bash(mem:*)", "Bash(mem.cmd:*)", "Bash(mem *)", "Bash(mem.cmd *)"}
         updated = [rule for rule in allowed if rule not in legacy]
@@ -308,16 +351,13 @@ def run(args):
         return core.cmd_recent(args)
     data = core.compute_search(core.need_conf(as_json=args.json), args.words, raw=args.raw,
                                deep=args.deep, agent=args.agent, limit=args.limit, since_days=args.since,
-                               strict_and=args.strict_and, backend=args.backend, as_json=args.json)
+                               strict_and=args.strict_and, backend=args.backend, as_json=args.json,
+                               snippet_limit=args.max_chars, snippets_per_hit=0 if args.files_only else args.per_file)
     for layer in data["layers"]:
         for hit in layer["hits"]:
             if args.files_only:
                 for key in ("title", "section", "snippets"):
                     hit.pop(key, None)
-            else:
-                hit["snippets"] = hit["snippets"][:args.per_file]
-                for item in hit["snippets"]:
-                    item["text"] = item["text"][:args.max_chars]
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     elif args.files_only:
@@ -328,7 +368,7 @@ def run(args):
         for note in data["warnings"]:
             print("  !", note)
     else:
-        core.print_search(data)
+        core.print_search(data, snippets_per_hit=args.per_file, snippet_limit=args.max_chars)
 
 
 def extend(sub):

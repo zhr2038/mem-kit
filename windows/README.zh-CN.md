@@ -2,6 +2,8 @@
 
 在一个工具里问「上次怎么决定的」，让它检索其他工具留在这台电脑上的记忆。Windows 版与 macOS、Linux 共用 v2.0.0 的排序、Markdown 阅读和诊断代码。检索在本地完成，无需 WSL、后台服务或新的索引库。
 
+**从 windows.1 升级到 windows.2** 时只需运行解压目录下的 `.\windows\install.ps1`。如果首次安装指定了 `-Bin`，本次使用同一个目录。无需重置工具名单。运行 `mem --version` 和 `mem doctor` 检查。旧项目路径失效时会显示警告，登记仍然保留。
+
 ## 安装和升级
 
 需要 Windows 和 PATH 中的 Python 3.8 以上版本。可选安装 [ripgrep](https://github.com/BurntSushi/ripgrep) 加快大型项目和会话检索。下载并解压完整 [Windows 发行包](https://github.com/zhr2038/mem-kit/releases/latest)，也可以克隆仓库。在包含 `windows` 目录的根目录中打开 PowerShell。

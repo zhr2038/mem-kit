@@ -4,6 +4,8 @@
 
 Use the v2.0.0 Python engine from PowerShell, Command Prompt or Git Bash. Retrieval reads local stores in place. No WSL, new index, service or network client is required.
 
+**Upgrading from windows.1 to windows.2** only requires running `.\windows\install.ps1` from the new archive. Reuse your original `-Bin` if customized. Skip `init` to preserve your choices. Check `mem --version` and `mem doctor`. Unavailable projects are now reported and remain registered.
+
 ## Install or upgrade
 
 Install Python 3.8+ on PATH. [ripgrep](https://github.com/BurntSushi/ripgrep) is optional. Extract the full [Windows release](https://github.com/zhr2038/mem-kit/releases/latest) or clone the repository. Run these commands from the root in PowerShell, editing the agent list to match the local stores you want to share.

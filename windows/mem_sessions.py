@@ -39,9 +39,12 @@ def messages(db):
         else:
             raise ValueError("Unrecognized OpenCode schema")
         for key, rows in groupby(con.execute(sql), lambda row: row[0]):
+            if not isinstance(key, str) or not key:
+                continue
             lines, stamp = [], 0
             for _, updated, raw, kind in rows:
-                stamp = max(stamp, (updated or 0) / 1000)
+                if isinstance(updated, (int, float)):
+                    stamp = max(stamp, updated / 1000)
                 try:
                     data = json.loads(raw)
                 except (ValueError, TypeError):
@@ -50,8 +53,8 @@ def messages(db):
                     continue
                 if kind == "user" or (kind == "part" and data.get("type") == "text"):
                     lines.extend(str(data.get("text", "")).splitlines())
-                if kind == "assistant":
-                    for item in data.get("content") or ():
+                if kind == "assistant" and isinstance(data.get("content"), list):
+                    for item in data["content"]:
                         if isinstance(item, dict) and item.get("type") == "text":
                             lines.extend(str(item.get("text", "")).splitlines())
             if lines:
@@ -82,15 +85,26 @@ def sources(agents, disabled, conf):
                     continue
 
 
-def snippet(line, position, limit):
-    start = max(0, position - limit // 3)
-    return line[start:start + limit].strip()
+def transcript_lines(fh):
+    """Normalize JSON Unicode escapes without changing physical line numbers."""
+    for line in fh:
+        if "\\u" in line:
+            try:
+                rendered = json.dumps(json.loads(line), ensure_ascii=False)
+            except (ValueError, RecursionError):
+                pass  # A live producer may not have finished the last record.
+            else:
+                line = rendered.encode("utf-8", "replace").decode("utf-8")
+        yield line
 
 
 def match(lines, groups, args):
     covered, snippets = set(), []
+    escaped_query = any("\\" in word or '"' in word for group in groups for word in group["variants"])
     for number, line in enumerate(lines, 1):
         folded = line.casefold()
+        if escaped_query and ('\\\\' in folded or '\\"' in folded):
+            folded = folded.replace("\\\\", "\\").replace('\\"', '"')
         first = len(folded)
         for i, group in enumerate(groups):
             for word in group["variants_cf"]:
@@ -100,7 +114,8 @@ def match(lines, groups, args):
                     first = min(first, pos)
                     break
         if first < len(folded) and not args.files_only and len(snippets) < args.per_file:
-            snippets.append({"line": number, "text": snippet(line, first, args.max_chars)})
+            plain = line.replace("\\\\", "\\").replace('\\"', '"')
+            snippets.append({"line": number, "text": core.matched_excerpt(plain, groups, args.max_chars)})
         if len(covered) == len(groups) and (args.files_only or len(snippets) >= args.per_file):
             break
     if not covered or (args.strict_and and len(covered) != len(groups)):
@@ -116,10 +131,14 @@ def show(lines, args, name, path):
     if not bounds or args.section:
         raise ValueError("Use --lines START:END for a transcript")
     start, end = bounds
-    selected = islice(lines, start - 1, min(end, start + args.max_lines - 1))
-    content = "\n".join(s.rstrip("\r\n")[:args.max_chars] for s in selected)[:args.max_chars]
+    selected = (line.rstrip("\r\n") for line in islice(lines, start - 1, end))
+    kept, last, reason = core.clamp_lines_output(selected, start, args.max_lines, args.max_chars)
+    if not kept:
+        raise ValueError("Start line exceeds the available session lines")
+    content = "\n".join(kept)
     if args.json:
-        print(json.dumps(dict(agent=name, path=path, start_line=start, content=content), ensure_ascii=False))
+        print(json.dumps(dict(agent=name, path=path, start_line=start, end_line=last,
+                              truncated=bool(reason), content=content), ensure_ascii=False))
     else:
         print(content)
 
@@ -129,7 +148,7 @@ def run(args, conf):
     agents = set(conf.get("session_agents", [])) & set(conf["agents"])
     if only:
         agents &= only
-    disabled = {core.resolve_config_path(s["path"]) for s in conf.get("stores", {}).values()
+    disabled = {str(Path(core.resolve_config_path(s["path"])).resolve()) for s in conf.get("stores", {}).values()
                 if s.get("disabled") and s.get("path")}
     search = args.cmd == "search"
     reading = args.cmd == "show"
@@ -139,7 +158,7 @@ def run(args, conf):
     files = [f for f in sources(agents, disabled, conf) if f[2] >= cutoff]
     candidates = None
     if search and args.backend != "python" and files:
-        candidates = fs.candidates([f[1] for f in files], groups)
+        candidates = fs.candidates([f[1] for f in files], groups, json_lines=True)
         if candidates is None and args.backend == "rg":
             warnings.append("rg unavailable, using Python")
     counts, results = Counter(), []
@@ -161,8 +180,8 @@ def run(args, conf):
         try:
             with fs.open_source(path, root) as fh:
                 if reading:
-                    return show(fh, args, name, path)
-                collect(name, path, stamp, fh)
+                    return show(transcript_lines(fh), args, name, path)
+                collect(name, path, stamp, transcript_lines(fh))
         except OSError:
             warnings.append("Skipped unreadable session: " + path)
 
@@ -175,6 +194,8 @@ def run(args, conf):
                 if search and stamp >= cutoff:
                     collect("opencode", path, stamp, lines)
         except (sqlite3.Error, ValueError, OSError) as exc:
+            if reading:
+                raise ValueError("Cannot read OpenCode session: " + str(exc)) from exc
             warnings.append("OpenCode: " + str(exc))
     if reading:
         raise ValueError("Session not found in authorized sources")

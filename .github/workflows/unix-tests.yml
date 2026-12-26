@@ -3,6 +3,15 @@ name: Unix memory tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS runner for the Python matrix
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15-intel
 
 permissions:
   contents: read
@@ -14,11 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Hosted ARM capacity has repeatedly timed out before a job started.
+          # Keep ARM available for manual runs. Revisit before Intel retirement in 2027.
+          - os: ${{ inputs.macos_runner || 'macos-15-intel' }}
             python-version: '3.8'
-          - os: macos-latest
+          - os: ${{ inputs.macos_runner || 'macos-15-intel' }}
             python-version: '3.11'
-          - os: macos-latest
+          - os: ${{ inputs.macos_runner || 'macos-15-intel' }}
             python-version: '3.13'
           - os: ubuntu-24.04
             python-version: '3.8'

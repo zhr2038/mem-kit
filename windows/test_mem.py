@@ -307,6 +307,93 @@ class MemoryBridgeTest(unittest.TestCase):
         target = str(Path(buffer.value) / note.name)
         self.assertEqual(self.data("show", target, "--sessions-only")["content"], "SHORT_NAME_MARKER")
 
+    def test_nested_project_does_not_expose_restricted_codex_layers(self):
+        note = self.write("codex/memories/extensions/tools/item.md", "PRIVATE_EVIDENCE")
+        self.write("codex/memories/raw_memories.md", "PRIVATE_RAW")
+        self.run_mem("add-project", str(self.codex))
+        self.assertEqual(self.data("search", "PRIVATE_")["total_hits"], 0)
+        self.assertEqual(self.data("search", "PRIVATE_", "--agent", "project")["total_hits"], 0)
+        self.assertEqual(self.data("recent", "PRIVATE_", "--agent", "project")["total"], 0)
+        self.assertEqual(self.data("search", "PRIVATE_", "--deep")["total_hits"], 1)
+        self.assertEqual(self.data("search", "PRIVATE_", "--raw")["total_hits"], 1)
+        denied = self.run_mem("show", str(note), "--agent", "project", success=False)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertNotIn("PRIVATE_", denied.stdout)
+        self.run_mem("init", "--agents", "codex,notes", "--path", "notes=" + str(self.codex))
+        self.assertEqual(self.data("search", "PRIVATE_", "--agent", "notes")["total_hits"], 0)
+
+    def test_project_registration_aliases_and_unavailable_diagnostics(self):
+        project = self.root / "demo"
+        project.mkdir()
+        alias = str(project / ".." / "demo")
+        self.run_mem("add-project", str(project))
+        self.run_mem("add-project", alias)
+        self.assertIn("Registered projects: 1", self.run_mem("projects").stdout)
+        project.rmdir()
+        info = self.data("doctor")
+        self.assertEqual(len(info["unavailable_projects"]), 1)
+        self.assertTrue(any("demo" in message for message in info["warnings"]))
+        self.run_mem("remove-project", alias)
+        self.assertIn("Registered projects: 0", self.run_mem("projects").stdout)
+
+    def test_escaped_unicode_search_and_bounded_session_reads(self):
+        text = "部署方案🤖"
+        line = json.dumps({"content": text, "path": r"D:\example\project"})
+        doc = self.write("codex/sessions/escaped.jsonl", "{}\n" + line + "\n" + "x" * 250)
+        for backend in ("rg", "python"):
+            for query in (text, r"D:\example\project"):
+                result = self.data("search", query, "--sessions-only", "--backend", backend)
+                self.assertEqual(result["total_hits"], 1)
+                self.assertIn(query, result["hits"][0]["snippets"][0]["text"])
+                self.assertEqual(result["hits"][0]["snippets"][0]["line"], 2)
+        shown = self.data("show", str(doc), "--sessions-only", "--lines", "2:2")
+        self.assertIn(text, shown["content"])
+        self.assertEqual(shown["end_line"], 2)
+        sliced = self.data("show", str(doc), "--sessions-only", "--lines", "3:3", "--max-chars", "8")
+        self.assertEqual(sliced["content"], "x" * 8)
+        self.assertTrue(sliced["truncated"])
+        invalid = self.run_mem("show", str(doc), "--sessions-only", "--lines", "4:5", "--json",
+                               success=False)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertFalse(json.loads(invalid.stdout)["ok"])
+
+    def test_long_line_snippets_show_matches_and_respect_options(self):
+        self.write("codex/memories/log.md", ("长" * 400 + "重要结论" + "字" * 100 + "\n") * 5)
+        args = ("search", "重要结论", "--max-chars", "12", "--per-file", "4")
+        result = self.data(*args)
+        excerpts = next(layer["hits"][0]["snippets"] for layer in result["layers"] if layer["hits"])
+        self.assertEqual(len(excerpts), 4)
+        for item in excerpts:
+            self.assertIn("重要结论", item["text"])
+            self.assertLessEqual(len(item["text"]), 12)
+        self.assertGreaterEqual(self.run_mem(*args).stdout.count("重要结论"), 4)
+
+    def test_mismatched_markers_and_malformed_config_are_non_destructive(self):
+        original = "<!-- mem-windows:begin -->\nPersonal text\n<!-- mem-kit:end -->"
+        path = self.write("codex/AGENTS.md", original)
+        before = path.read_bytes()
+        result = self.run_mem("install", "--apply", success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((self.claude / "CLAUDE.md").exists())
+        config = self.write("config.json", '{"agents":["codex"],"stores":{"bad":123}}')
+        before = config.read_bytes()
+        for args in (("init", "--agents", "codex"), ("map", "--json"), ("install", "--apply")):
+            failed = self.run_mem(*args, success=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertNotIn("Traceback", failed.stderr)
+            self.assertEqual(config.read_bytes(), before)
+
+    def test_doctor_reports_invalid_claude_permissions_and_preserves_settings(self):
+        settings = self.write("claude/settings.json", '{"permissions":null}')
+        before = settings.read_bytes()
+        self.assertTrue(any("settings.json" in w for w in self.data("doctor")["warnings"]))
+        failed = self.run_mem("install", "--apply", success=False)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("Traceback", failed.stderr)
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertFalse((self.codex / "AGENTS.md").exists())
+
     def test_directory_redirect_cannot_escape(self):
         victim = self.write("outside/MEMORY.md", "HIDDEN_LINK")
         link = self.memories / "redirect"

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0-windows.2 · 2026-12-26
+
+- Preserve Codex source boundaries when projects and custom Markdown stores overlap them.
+- Reject unpaired or mixed rule markers and malformed config before modifying instructions.
+- Find JSON-escaped Chinese text and Windows paths in transcripts, preserve physical line numbers, and flag out-of-range reads.
+- Keep keywords visible in long Markdown lines and honor snippet count and length options.
+- Normalize project paths to avoid duplicate registrations and report unavailable projects in `mem doctor`.
+- Exercise the installed Windows launcher with a second installation and a Chinese fixture in CI.
+
 ## 2.0.0-windows.1 · 2026-12-26
 
 - Share the v2 search, Markdown, ranking and diagnostic engine with the Windows CLI.

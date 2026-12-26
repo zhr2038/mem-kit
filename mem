@@ -1038,7 +1038,21 @@ def scan_store_rg(store, store_files, by_real, groups, raw=False, deep=False):
     return hits_by_file, warnings, True
 
 
-def score_and_build_hits(hits_by_file, groups, now_ts, since_days=None, strict_and=False):
+def matched_excerpt(text, groups, limit):
+    """Keep an actual match visible when a line exceeds the display budget."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    folded = text.casefold()
+    positions = [(folded.find(term), len(term)) for group in groups for term in group["variants_cf"]]
+    start, size = min((hit for hit in positions if hit[0] >= 0), default=(0, 0))
+    context = max(0, limit - size) // 3
+    offset = max(0, start - context)
+    return text[offset:offset + limit]
+
+
+def score_and_build_hits(hits_by_file, groups, now_ts, since_days=None, strict_and=False,
+                         snippet_limit=140, snippets_per_hit=3):
     """Score matched files/sections with logical-section AND scope for large multi-topic files."""
     total_groups = len(groups)
     results = []
@@ -1117,7 +1131,7 @@ def score_and_build_hits(hits_by_file, groups, now_ts, since_days=None, strict_a
                 key=lambda item: (len(item[2]), len(item[3]), -item[0]),
                 reverse=True,
             )
-            best_lines = sorted(sorted_lines[:3], key=lambda item: item[0])
+            best_lines = sorted(sorted_lines[:snippets_per_hit], key=lambda item: item[0])
 
             raw_score = (
                 covered * 10.0
@@ -1152,7 +1166,7 @@ def score_and_build_hits(hits_by_file, groups, now_ts, since_days=None, strict_a
                     "score": final_score,
                     "match_count": len(u["lines"]),
                     "snippets": [
-                        {"line": ln, "text": txt.strip()[:140]}
+                        {"line": ln, "text": matched_excerpt(txt, groups, snippet_limit)}
                         for ln, txt, _, _ in best_lines
                     ],
                 }
@@ -1557,7 +1571,8 @@ def cmd_map(args):
             print("  ! " + w)
 
 
-def compute_search(conf, words, raw=False, deep=False, agent=None, limit=8, since_days=None, strict_and=False, backend="auto", as_json=False):
+def compute_search(conf, words, raw=False, deep=False, agent=None, limit=8, since_days=None, strict_and=False, backend="auto", as_json=False,
+                   snippet_limit=140, snippets_per_hit=3):
     only = parse_only(conf, agent, as_json=as_json)
     aliases, alias_warnings = load_aliases()
     groups = build_term_groups(words, aliases)
@@ -1599,6 +1614,8 @@ def compute_search(conf, words, raw=False, deep=False, agent=None, limit=8, sinc
         now_ts=now_ts,
         since_days=since_days,
         strict_and=strict_and,
+        snippet_limit=snippet_limit,
+        snippets_per_hit=snippets_per_hit,
     )
 
     has_codex = any(st["agent"] == "codex" for st in st_list)
@@ -1671,7 +1688,7 @@ def cmd_search(args):
     print_search(data)
 
 
-def print_search(data):
+def print_search(data, snippets_per_hit=2, snippet_limit=140):
     grp_desc = " + ".join(
         "({})".format("|".join(g["variants"][:6])) if len(g["variants"]) > 1 else g["query"]
         for g in data["term_groups"]
@@ -1718,8 +1735,8 @@ def print_search(data):
                 )
             elif hit["title"]:
                 print("     {}: {}".format(L("标题", "title"), hit["title"][:90]))
-            for sn in hit["snippets"][:2]:
-                print("     :{}  {}".format(sn["line"], sn["text"][:120]))
+            for sn in hit["snippets"][:snippets_per_hit]:
+                print("     :{}  {}".format(sn["line"], sn["text"][:snippet_limit]))
         print()
 
     if data["warnings"]:
@@ -2346,10 +2363,14 @@ def compute_doctor(conf, raw=False, deep=False):
             sp = x(reg.get("settings", "~/.claude/settings.json"))
             if os.path.exists(sp):
                 try:
-                    with open(sp, encoding="utf-8") as fh:
+                    with open(sp, encoding="utf-8-sig") as fh:
                         sd = json.load(fh)
+                    if not isinstance(sd, dict) or not isinstance(sd.get("permissions", {}), dict):
+                        raise ValueError("Invalid Claude permissions")
                     al = sd.get("permissions", {}).get("allow", [])
-                    if "Bash(mem:*)" in al:
+                    if not isinstance(al, list) or not all(isinstance(item, str) for item in al):
+                        raise ValueError("Invalid Claude allowlist")
+                    if any(item in al for item in ("Bash(mem:*)", "Bash(mem.cmd:*)", "Bash(mem *)", "Bash(mem.cmd *)")):
                         warnings.append(
                             L(
                                 "Claude 白名单包含宽泛规则 Bash(mem:*)（涵盖写操作 snapshot/install），建议收紧为只读子命令",

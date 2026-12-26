@@ -1,4 +1,5 @@
 """Local filesystem operations for mem. Windows lacks dir_fd and O_NOFOLLOW."""
+import json
 import os
 import stat
 import shutil
@@ -12,6 +13,7 @@ IGNORE = {".git", ".codex-baseline"}
 BUILD = {".worktrees", "worktrees", "node_modules", ".venv", "venv", "dist", "build", "__pycache__"}
 NOTES = {"agents.md", "claude.md", "claude.local.md", "gemini.md", "memory.md"}
 FOLDERS = {"memory", "memories", ".memory", "rules"}
+CODEX_ROOTS = set()
 RG = shutil.which("rg")
 if not RG:
     bundled = Path(__file__).with_name("mem-rg.exe")
@@ -97,11 +99,22 @@ def project_paths(root):
 
 
 def walk(root, ignore):
-    for current, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if d.lower() not in ignore and not redirected(os.path.join(current, d))]
-        for name in names:
-            if name.lower().endswith(".md"):
-                yield Path(current) / name
+    # Validate the root once, then inspect each directory entry without following junctions.
+    pending = [root]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for item in entries:
+                    if item.name.lower() in ignore or item.is_symlink():
+                        continue
+                    if item.is_dir(follow_symlinks=False):
+                        info = item.stat(follow_symlinks=False)
+                        if not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                            pending.append(item.path)
+                    elif item.name.lower().endswith(".md"):
+                        yield Path(item.path)
+        except OSError:
+            continue
 
 
 def discover_files(store_list, raw=False, deep=False, include_all_layers=False):
@@ -129,7 +142,11 @@ def discover_files(store_list, raw=False, deep=False, include_all_layers=False):
             if agent == "project" and (parts & BUILD or
                     (path.name.lower() not in NOTES and not parts & FOLDERS)):
                 continue
-            # A registered parent project cannot relabel the Codex layers as project notes.
+            # Store aliases and overlapping projects must never reclassify Codex as L1.
+            parents = set(path.parents)
+            owners = CODEX_ROOTS.intersection(parents)
+            if owners and agent != "codex":
+                continue
             if agent == "project" and (".codex" in parts or path.name.lower() == "raw_memories.md"):
                 continue
             real = str(path)
@@ -140,9 +157,10 @@ def discover_files(store_list, raw=False, deep=False, include_all_layers=False):
                 continue
             layer = classify_layer(agent, root, real)
             if agent == "codex":
-                if rel.as_posix().lower() == "raw_memories.md":
+                if path.name.lower() == "raw_memories.md":
                     layer = "L3"
-                elif rel.parts[0].lower() == "extensions":
+                elif rel.parts[0].lower() == "extensions" or any(
+                        path.relative_to(base).parts[0].lower() == "extensions" for base in owners):
                     layer = "L4"
             if not include_all_layers and layer not in layers:
                 continue
@@ -157,14 +175,26 @@ def discover_files(store_list, raw=False, deep=False, include_all_layers=False):
     return list(by_real.values()), by_real, warnings
 
 
-def candidates(paths, groups):
+def candidates(paths, groups, json_lines=False):
     """Pass only individually authorized paths to rg. Stay below CreateProcess limits."""
     if not RG:
         return None
     argv = [RG, "--no-config", "-ilF", "--null", "--text"]
+    escapes = set()
     for group in groups:
         for word in group["variants"]:
             argv.extend(("-e", word))
+            if json_lines:
+                encoded = json.dumps(word, ensure_ascii=False)[1:-1]
+                if encoded != word:
+                    argv.extend(("-e", encoded))
+                # Match only escapes for query characters. A bare \u matches huge
+                # unrelated tool outputs and defeats the JSONL prefilter.
+                for char in set(word + word.swapcase()):
+                    escapes.add("\\u%04x" % ord(char) if ord(char) <= 0xffff
+                                else json.dumps(char, ensure_ascii=True)[1:-1])
+    for pattern in sorted(escapes):
+        argv.extend(("-e", pattern))
     argv.append("--")
     matches = set()
     batch, length = [], 0

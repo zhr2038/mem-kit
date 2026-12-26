@@ -27,3 +27,13 @@ jobs:
           & .\windows\install.ps1 -Bin $bin
           & (Join-Path $bin 'mem.cmd') --version
           & 'C:\Program Files\Git\bin\bash.exe' ((Join-Path $bin 'mem').Replace('\', '/')) --version
+          if ($LASTEXITCODE) { throw 'Git Bash failed' }
+          $demo = Join-Path $env:RUNNER_TEMP '中文 示例'
+          New-Item -Path $demo -ItemType Directory -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $demo 'test.md') -Value '验收用例' -Encoding utf8
+          $exe = Join-Path $bin 'mem.cmd'
+          & $exe init --agents demo --path "demo=$demo" --discovery explicit
+          if ($LASTEXITCODE) { throw 'init failed' }
+          & .\windows\install.ps1 -Bin $bin
+          $result = & $exe search '验收用例' --json | ConvertFrom-Json
+          if ($result.total_hits -ne 1) { throw 'Reinstall lost Chinese search or registrations' }
