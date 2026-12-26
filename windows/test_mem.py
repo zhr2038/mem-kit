@@ -181,7 +181,7 @@ class MemoryBridgeTest(unittest.TestCase):
             data = self.data("search", "C++", "rollback", "--backend", backend, "--since", "1")
             layer = next(layer for layer in data["layers"] if layer["layer"] == "L1")
             self.assertEqual(layer["total"], 2)
-            self.assertEqual(layer["hits"][0]["real"], str(note))
+            self.assertEqual(layer["hits"][0]["real"], str(note.resolve()))
             self.assertTrue(layer["hits"][0]["full_coverage"])
             strict = self.data("search", "C++", "rollback", "--and", "--backend", backend)
             self.assertEqual(strict["total_hits"], 1)
@@ -292,6 +292,20 @@ class MemoryBridgeTest(unittest.TestCase):
         self.assertEqual(self.data("search", "CONVENTIONAL", "--agent", "project")["total_hits"], 1)
         self.assertNotEqual(self.run_mem("show", str(other), success=False).returncode, 0)
         self.assertNotIn("demo", self.run_mem("snapshot").stdout)
+
+    @unittest.skipUnless(os.name == "nt", "Windows 8.3 short names")
+    def test_session_root_with_short_name(self):
+        import ctypes
+        note = self.write("Long Directory For Session Data/test.jsonl", "SHORT_NAME_MARKER")
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(note.parent), buffer, len(buffer))
+        self.assertGreater(size, 0)
+        self.environment["MEM_CODEX_SESSIONS"] = buffer.value
+        self.run_mem("init", "--agents", "codex", "--discovery", "explicit")
+        result = self.data("search", "SHORT_NAME_MARKER", "--sessions-only")
+        self.assertEqual(result["total_hits"], 1)
+        target = str(Path(buffer.value) / note.name)
+        self.assertEqual(self.data("show", target, "--sessions-only")["content"], "SHORT_NAME_MARKER")
 
     def test_directory_redirect_cannot_escape(self):
         victim = self.write("outside/MEMORY.md", "HIDDEN_LINK")

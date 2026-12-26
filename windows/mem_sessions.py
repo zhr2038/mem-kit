@@ -16,6 +16,9 @@ DB = Path.home() / ".local/share/opencode/opencode.db"
 
 def messages(db):
     # Restrict SQLite to text messages. Never select credentials, tool calls or reasoning.
+    if fs.redirected(db):
+        return
+    db = db.resolve()
     if not fs.verified(str(db), str(db.parent)):
         return
     wal, shm = Path(str(db) + "-wal"), Path(str(db) + "-shm")
@@ -65,6 +68,8 @@ def sources(agents, disabled, conf):
                 continue
             if not root.is_dir() or fs.redirected(root):
                 continue
+            # TEMP and USERPROFILE may use 8.3 aliases. Check links before expanding them.
+            root = root.resolve()
             for path in root.glob(pattern):
                 if path in seen or ".git" in path.parts or any(core.is_within(str(path), x) for x in disabled):
                     continue
@@ -144,9 +149,12 @@ def run(args, conf):
         if info:
             results.append(dict(info, path=path, agent=name, mtime=stamp, date=core.fmt_date(stamp)))
 
+    target = None
+    if reading and not args.path.startswith("opencode://") and not fs.redirected(args.path):
+        target = Path(args.path).resolve()
     for name, path, stamp, root in files:
         counts[name] += 1
-        if args.cmd == "map" or (reading and Path(args.path).absolute() != Path(path)):
+        if args.cmd == "map" or (reading and target != Path(path)):
             continue
         if candidates is not None and path not in candidates:
             continue
