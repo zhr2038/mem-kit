@@ -1,3 +1,3 @@
 @echo off
-python "%~dp0mem.py" %*
+python.exe -B -X utf8 "%~dp0mem.py" %*
 exit /b %errorlevel%

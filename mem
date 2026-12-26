@@ -18,6 +18,7 @@ import tempfile
 import time
 
 VERSION = "2.0.0"
+RG_PATH = shutil.which("rg")
 H = os.path.expanduser("~")
 CONF_DIR = os.environ.get("MEM_CONFIG_DIR", os.path.join(H, ".config", "mem"))
 CONF = os.path.join(CONF_DIR, "config.json")
@@ -1568,8 +1569,8 @@ def compute_search(conf, words, raw=False, deep=False, agent=None, limit=8, sinc
     for rec in auth_files:
         files_by_store.setdefault(rec["store"], []).append(rec)
 
-    use_rg = (backend == "rg") or (backend == "auto" and bool(shutil.which("rg")))
-    if backend == "rg" and not shutil.which("rg"):
+    use_rg = (backend == "rg") or (backend == "auto" and bool(RG_PATH))
+    if backend == "rg" and not RG_PATH:
         warnings.append(L("未找到 ripgrep（rg），已回退到纯 Python 扫描", "ripgrep (rg) not found; falling back to pure Python scan"))
         use_rg = False
 
@@ -1667,6 +1668,10 @@ def cmd_search(args):
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return
 
+    print_search(data)
+
+
+def print_search(data):
     grp_desc = " + ".join(
         "({})".format("|".join(g["variants"][:6])) if len(g["variants"]) > 1 else g["query"]
         for g in data["term_groups"]
@@ -2212,7 +2217,7 @@ def compute_doctor(conf, raw=False, deep=False):
     suggestions = []
 
     py_ver = "{}.{}.{}".format(sys.version_info[0], sys.version_info[1], sys.version_info[2])
-    rg_path = shutil.which("rg")
+    rg_path = RG_PATH
     checks.append({"name": "python", "ok": sys.version_info >= (3, 8), "detail": py_ver})
     checks.append(
         {
@@ -2338,7 +2343,7 @@ def compute_doctor(conf, raw=False, deep=False):
             instructions_status.append({"agent": agent, "path": inst, "status": status})
 
         if reg.get("allow") == "claude":
-            sp = x("~/.claude/settings.json")
+            sp = x(reg.get("settings", "~/.claude/settings.json"))
             if os.path.exists(sp):
                 try:
                     with open(sp, encoding="utf-8") as fh:
@@ -2520,7 +2525,7 @@ def cmd_snapshot(args):
 # ---------- CLI (argparse, Python 3.8+, allow_abbrev=False) ----------
 
 
-def build_parser():
+def build_parser(extend=None):
     p = argparse.ArgumentParser(
         prog="mem",
         description=L(
@@ -2597,11 +2602,13 @@ def build_parser():
     p_snap = sub.add_parser("snapshot", help=L("写操作：给带 git 的已登记记忆库打快照", "write op: commit explicitly configured git-backed stores"), allow_abbrev=False)
     p_snap.set_defaults(func=cmd_snapshot)
 
+    if extend is not None:
+        extend(sub)
     return p
 
 
-def main(argv=None):
-    parser = build_parser()
+def main(argv=None, extend=None):
+    parser = build_parser(extend)
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] == "help":
         parser.print_help()

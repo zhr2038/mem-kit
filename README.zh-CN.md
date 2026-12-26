@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22D3EE?style=flat-square" alt="MIT 许可证"></a>
   <img src="https://img.shields.io/badge/python-3.8%2B-A78BFA?style=flat-square" alt="Python 3.8+">
   <img src="https://img.shields.io/badge/deps-stdlib%20(rg%20optional)-6EE7B7?style=flat-square" alt="依赖：Python 标准库（ripgrep 可选）">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-93C5FD?style=flat-square" alt="macOS | Linux">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-93C5FD?style=flat-square" alt="Windows | macOS | Linux">
   <img src="https://img.shields.io/badge/retrieval-read--only-F9A8D4?style=flat-square" alt="检索只读">
 </p>
 
@@ -56,7 +56,7 @@ Claude Code、Codex、ZCode、Grok、Antigravity 等编码工具用久了，各�
 
 ## 快速开始
 
-**Windows：** Claude Code 与 Codex 请看 [Windows 原生安装说明](windows/README.zh-CN.md)。下面的命令用于 macOS/Linux。
+**Windows 2.0** 支持 Antigravity、Codex、Claude Code、Kimi、OpenCode、Cursor 等工具。请看 [Windows 安装与升级说明](windows/README.zh-CN.md)。下文命令用于 macOS/Linux。
 
 ### 方式一：让 AI 帮你装（推荐）
 
@@ -206,7 +206,7 @@ mem install --apply   # 真正写入
 
 - 基于字面匹配与词组覆盖率排序，不做向量语义检索。
 - 规则能提高 AI 主动查记忆的概率，不能保证每次都查。
-- 原版 `mem` 命令支持 macOS/Linux；另有面向 Claude Code 与 Codex 的 [Windows 版](windows/README.zh-CN.md)。
+- macOS、Linux 和 [Windows](windows/README.zh-CN.md) 共用 v2 检索引擎。
 
 ## 许可证
 

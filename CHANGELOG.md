@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0-windows.1 · 2026-12-26
+
+- Share the v2 search, Markdown, ranking and diagnostic engine with the Windows CLI.
+- Install via PowerShell. Keep registered projects, support Codex memories_v2, and narrow legacy Claude mem permissions to read-only commands.
+- Integrate Antigravity desktop, CLI and T3 ACP profiles, Kimi, Cursor, OpenCode, Gemini CLI and an optional shared skill.
+- Search original transcripts explicitly with `--sessions-only`. The v2 `--deep` flag now opens the Codex extensions layer.
+- Check directory junctions, file handles, configuration scope, and UTF-8 output with isolated regression tests.
+
 ## 2.0.0 · 2026-12-24
 
 ### Search & ranking

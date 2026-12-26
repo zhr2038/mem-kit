@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+
+# Local Windows registrations and user-specific aliases
+/windows/mem-config.json
+/windows/aliases.tsv

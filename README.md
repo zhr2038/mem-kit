@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22D3EE?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/python-3.8%2B-A78BFA?style=flat-square" alt="Python 3.8+">
   <img src="https://img.shields.io/badge/deps-stdlib%20(rg%20optional)-6EE7B7?style=flat-square" alt="Dependencies: Python stdlib (ripgrep optional)">
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-93C5FD?style=flat-square" alt="macOS | Linux">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-93C5FD?style=flat-square" alt="Windows | macOS | Linux">
   <img src="https://img.shields.io/badge/retrieval-read--only-F9A8D4?style=flat-square" alt="Read-only retrieval">
 </p>
 
@@ -56,7 +56,7 @@ It is also told never to answer "I can't see previous conversations" when the an
 
 ## Quick start
 
-**Windows:** use the [native Windows guide](windows/README.md) for Claude Code and Codex. The commands below are for macOS/Linux.
+**Windows 2.0** supports Antigravity, Codex, Claude Code, Kimi, OpenCode, Cursor and more. See the [Windows install and upgrade guide](windows/README.md). The commands below are for macOS/Linux.
 
 ### Option A: let your AI install it (recommended)
 
@@ -206,7 +206,7 @@ No memory data is touched.
 
 - Lexical literal matching with term-group coverage ranking — no embeddings or semantic vector search.
 - Rules make agents more likely to check memory, not certain to.
-- The original `mem` CLI supports macOS and Linux. A separate [Windows bridge](windows/README.md) supports Claude Code and Codex on Windows.
+- macOS, Linux and [Windows](windows/README.md) share the v2 search engine.
 
 ## License
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,12 @@ class MemoryBridgeTest(unittest.TestCase):
         for path in (self.projects, self.memories, self.sessions):
             path.mkdir(parents=True)
         self.environment = dict(os.environ)
+        for key in ("MEM_ALIASES", "GEMINI_HOME", "KIMI_CODE_HOME"):
+            self.environment.pop(key, None)
         self.environment.update({
+            "USERPROFILE": str(self.root),
+            "HOME": str(self.root),
+            "MEM_LANG": "en",
             "CLAUDE_CONFIG_DIR": str(self.claude),
             "CODEX_HOME": str(self.codex),
             "MEM_CLAUDE_PROJECTS": str(self.projects),
@@ -56,7 +62,7 @@ class MemoryBridgeTest(unittest.TestCase):
 
         self.assertIn("CLAUDE_MARKER", self.run_mem("search", "CLAUDE_MARKER", "--agent", "claude").stdout)
         self.assertIn("CODEX_MARKER", self.run_mem("search", "CODEX_MARKER", "--agent", "codex").stdout)
-        self.assertNotIn("CLAUDE_MARKER", self.run_mem("search", "CLAUDE_MARKER", "--agent", "codex").stdout)
+        self.assertEqual(self.data("search", "CLAUDE_MARKER", "--agent", "codex")["total_hits"], 0)
 
         self.run_mem("add-project", str(project))
         self.assertIn("TEST_PASSWORD_DO_NOT_USE",
@@ -70,7 +76,7 @@ class MemoryBridgeTest(unittest.TestCase):
         self.assertIn("NEW_NOTE_MARKER", section)
         self.assertNotIn("OUTSIDE_SECTION", section)
         self.run_mem("remove-project", str(project))
-        self.assertIn("project=0", self.run_mem("search", "NEW_NOTE_MARKER").stdout)
+        self.assertEqual(self.data("search", "NEW_NOTE_MARKER")["total_hits"], 0)
 
     def test_sessions_only_searches_raw_transcripts_and_centers_snippet(self) -> None:
         claude_session = self.projects / "demo" / "session.jsonl"
@@ -93,7 +99,7 @@ class MemoryBridgeTest(unittest.TestCase):
         claude_rules.write_text("existing claude rules\n", encoding="utf-8")
         settings = self.claude / "settings.json"
         settings.write_text(json.dumps({"theme": "dark", "testSecret": "TEST_SECRET_DO_NOT_USE",
-                                        "permissions": {"allow": ["Bash(git status:*)"]}}),
+                                        "permissions": {"allow": ["Bash(git status:*)", "Bash(mem:*)", "Bash(mem.cmd:*)"]}}),
                             encoding="utf-8")
         original = (codex_rules.read_bytes(), claude_rules.read_bytes(), settings.read_bytes())
 
@@ -108,7 +114,12 @@ class MemoryBridgeTest(unittest.TestCase):
         self.assertEqual(data["theme"], "dark")
         self.assertEqual(data["testSecret"], "TEST_SECRET_DO_NOT_USE")
         self.assertIn("Bash(git status:*)", data["permissions"]["allow"])
-        self.assertEqual(data["permissions"]["allow"].count("Bash(mem:*)"), 1)
+        permitted = data["permissions"]["allow"]
+        self.assertNotIn("Bash(mem:*)", permitted)
+        self.assertNotIn("Bash(mem.cmd:*)", permitted)
+        self.assertEqual(permitted.count("Bash(mem search:*)"), 1)
+        self.assertIn("Bash(mem.cmd doctor:*)", permitted)
+        self.assertFalse(any("snapshot" in item or "install" in item for item in permitted))
 
     def test_show_rejects_file_outside_enrolled_sources(self) -> None:
         unrelated = self.root / "unrelated.md"
@@ -152,6 +163,148 @@ class MemoryBridgeTest(unittest.TestCase):
         result = self.run_mem("install", "--apply", success=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(codex_rules.read_text(encoding="utf-8"), "original rules\n")
+
+    def data(self, *args):
+        return json.loads(self.run_mem(*args, "--json").stdout)
+
+    def write(self, name, value):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value.encode("utf-8"))
+        return path
+
+    def test_v2_rank_aliases_recent_and_show(self):
+        note = self.write("codex/memories/回滚.md", "# C++\n恢复\n## 子标题\n```\n# Fake\n```\n# End\n")
+        self.write("codex/memories/second.md", "C++\n")
+        self.write("aliases.tsv", "rollback\t恢复|回滚\n")
+        for backend in ("python", "rg"):
+            data = self.data("search", "C++", "rollback", "--backend", backend, "--since", "1")
+            layer = next(layer for layer in data["layers"] if layer["layer"] == "L1")
+            self.assertEqual(layer["total"], 2)
+            self.assertEqual(layer["hits"][0]["real"], str(note))
+            self.assertTrue(layer["hits"][0]["full_coverage"])
+            strict = self.data("search", "C++", "rollback", "--and", "--backend", backend)
+            self.assertEqual(strict["total_hits"], 1)
+        section = self.data("show", str(note), "--section", "C++")["content"]
+        self.assertIn("# Fake", section)
+        self.assertNotIn("# End", section)
+        self.assertEqual(self.data("show", str(note), "--lines", "2:2")["content"], "恢复")
+        self.assertEqual(self.data("recent", "rollback", "--days", "1")["total"], 1)
+        result = self.run_mem("search", "C++", "--files-only", "--json").stdout
+        self.assertNotIn("snippets", result)
+        self.assertNotIn("Fake", result)
+
+    def test_access_levels_and_agent_filter(self):
+        self.environment.pop("MEM_CODEX_MEMORY")
+        raw = self.write("codex/memories_v2/raw_memories.md", "RESTRICTED_MARKER")
+        ext = self.write("codex/memories_v2/extensions/x/entry.md", "RESTRICTED_MARKER")
+        self.write("codex/memories_v2/.codex-baseline/data.md", "RESTRICTED_MARKER")
+        self.write("codex/memories_v2/rollout_summaries/task.md", "VISIBLE_MARKER")
+        self.assertEqual(self.data("search", "VISIBLE_MARKER")["total_hits"], 1)
+        self.assertEqual(self.data("search", "RESTRICTED_MARKER")["total_hits"], 0)
+        for path, flag in ((raw, "--raw"), (ext, "--deep")):
+            self.assertEqual(self.data("search", "RESTRICTED_MARKER", flag)["total_hits"], 1)
+            self.assertFalse(self.run_mem("show", str(path), success=False).returncode == 0)
+            self.assertIn("RESTRICTED_MARKER", self.data("show", str(path), flag)["content"])
+            self.assertNotEqual(self.run_mem("show", str(path), flag, "--agent", "claude",
+                                             success=False).returncode, 0)
+        self.assertEqual(self.data("recent", "RESTRICTED_MARKER")["total"], 0)
+
+    def test_sessions_and_rules_across_profiles(self):
+        paths = [
+            ".gemini/antigravity/brain/a", ".gemini/antigravity-cli/brain/b",
+            ".t3/userdata/providers/antigravity/profile/antigravity-acp/brain/c",
+        ]
+        for folder in paths:
+            self.write(folder + "/.system_generated/logs/transcript.jsonl", "TRANSCRIPT_MARKER")
+            self.write(folder + "/.system_generated/logs/transcript_full.jsonl", "TRANSCRIPT_MARKER")
+            self.write(folder + "/.system_generated/logs/chunks/skip.md", "TRANSCRIPT_MARKER")
+        self.write(paths[0] + "/plan.md", "# PLAN_MARKER")
+        self.write(".kimi-code/sessions/wd/session/agents/main/wire.jsonl", "TRANSCRIPT_MARKER")
+        self.write(".cursor/projects/p/agent-transcripts/id/id.jsonl", "TRANSCRIPT_MARKER")
+        self.write(".gemini/tmp/example/chats/session-a.json", "TRANSCRIPT_MARKER")
+        original = "保留现有设置\r\n"
+        self.write(".gemini/AGENTS.md", original)
+        self.write(".kimi-code/AGENTS.md", "<!-- mem-kit:begin -->old<!-- mem-kit:end -->")
+        self.run_mem("init", "--agents", "antigravity,kimi,cursor,opencode,gemini,dsh,grok,zcode")
+        self.assertEqual(self.data("search", "TRANSCRIPT_MARKER")["total_hits"], 0)
+        self.assertEqual(self.data("search", "PLAN_MARKER")["total_hits"], 1)
+        hits = self.data("search", "TRANSCRIPT_MARKER", "--sessions-only", "--files-only")
+        self.assertEqual(hits["total_hits"], 6)
+        self.assertNotIn("snippets", hits["hits"][0])
+        self.assertEqual(self.data("map", "--sessions-only")["sessions"]["antigravity"], 3)
+        path = hits["hits"][0]["path"]
+        self.assertNotEqual(self.run_mem("show", path, success=False).returncode, 0)
+        self.assertIn("TRANSCRIPT_MARKER", self.data("show", path, "--sessions-only")["content"])
+        self.run_mem("install", "--apply", "--shared-skill")
+        self.assertIn("Up to date", self.run_mem("install", "--apply", "--shared-skill").stdout)
+        self.assertTrue((self.root / ".agents/skills/mem-kit/SKILL.md").exists())
+        self.environment["GEMINI_HOME"] = str(self.root / ".t3/userdata/providers/antigravity/profile")
+        self.assertEqual(self.data("map", "--sessions-only")["sessions"]["antigravity"], 3)
+        self.assertTrue((self.root / ".gemini/AGENTS.md").read_bytes().startswith(original.encode()))
+        for name in (".gemini/AGENTS.md", ".t3/userdata/providers/antigravity/profile/AGENTS.md",
+                     ".cursor/skills/mem-kit/SKILL.md", ".config/opencode/AGENTS.md", ".kimi-code/AGENTS.md"):
+            self.assertEqual((self.root / name).read_text(encoding="utf-8").count("mem-windows:begin"), 1)
+        self.assertTrue(all(i["status"] == "current" for i in self.data("doctor")["instructions"]))
+
+    def test_opencode_sqlite_text_only(self):
+        db = self.root / ".local/share/opencode/opencode.db"
+        db.parent.mkdir(parents=True)
+        con = sqlite3.connect(str(db))
+        con.execute("CREATE TABLE session_message(session_id,time_updated,data,type,seq)")
+        for i, (kind, item) in enumerate((
+                ("user", {"text": "hello"}), ("assistant", {"content": [
+                    {"type": "text", "text": "visible reply"}, {"type": "reasoning", "text": "PRIVATE"}]}),
+                ("system", {"text": "PRIVATE"}))):
+            con.execute("INSERT INTO session_message VALUES ('demo',12345,?,?,?)", (json.dumps(item), kind, i))
+        con.commit()
+        con.close()
+        before = db.read_bytes()
+        self.run_mem("init", "--agents", "opencode")
+        result = self.data("search", "hello", "visible", "--and", "--sessions-only")
+        self.assertEqual(result["total_hits"], 1)
+        self.assertEqual(self.data("search", "PRIVATE", "--sessions-only")["total_hits"], 0)
+        self.assertEqual(self.data("show", "opencode://demo", "--sessions-only")["content"], "hello\nvisible reply")
+        self.assertEqual(before, db.read_bytes())
+        self.assertEqual(list(db.parent.iterdir()), [db])
+
+    def test_explicit_custom_and_disabled(self):
+        note = self.write("notes/custom.md", "EXTRA")
+        self.write("codex/memories/other.md", "EXTRA")
+        self.write("codex/sessions/other.jsonl", "EXTRA")
+        self.run_mem("init", "--agents", "codex", "--path", "codex=" + str(note.parent))
+        self.assertEqual(self.data("search", "EXTRA")["total_hits"], 1)
+        self.assertEqual(self.data("search", "EXTRA", "--sessions-only")["total_hits"], 0)
+        config = self.root / "config.json"
+        data = json.loads(config.read_bytes())
+        data["stores"]["codex"]["disabled"] = True
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.data("search", "EXTRA")["total_hits"], 0)
+        self.assertNotEqual(self.run_mem("show", str(note), success=False).returncode, 0)
+
+    def test_registered_project_never_includes_arbitrary_markdown_or_snapshots(self):
+        other = self.write("demo/docs/random.md", "HIDDEN")
+        self.write("demo/.git/AGENTS.md", "HIDDEN")
+        self.write("demo/AGENTS.md", "CONVENTIONAL")
+        self.run_mem("add-project", str(self.root / "demo"))
+        self.run_mem("init", "--agents", "codex")
+        self.assertEqual(self.data("search", "HIDDEN")["total_hits"], 0)
+        self.assertEqual(self.data("search", "CONVENTIONAL", "--agent", "project")["total_hits"], 1)
+        self.assertNotEqual(self.run_mem("show", str(other), success=False).returncode, 0)
+        self.assertNotIn("demo", self.run_mem("snapshot").stdout)
+
+    def test_directory_redirect_cannot_escape(self):
+        victim = self.write("outside/MEMORY.md", "HIDDEN_LINK")
+        link = self.memories / "redirect"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(victim.parent)],
+                           check=True, capture_output=True)
+            self.addCleanup(os.rmdir, link)
+        else:
+            link.symlink_to(victim.parent, target_is_directory=True)
+        self.assertEqual(self.data("search", "HIDDEN_LINK")["total_hits"], 0)
+        self.assertNotEqual(self.run_mem("show", str(link / victim.name), success=False).returncode, 0)
+        self.assertNotEqual(self.run_mem("add-project", str(link), success=False).returncode, 0)
 
 
 if __name__ == "__main__":

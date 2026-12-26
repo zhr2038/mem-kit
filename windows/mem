@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-exec python "$(dirname "$0")/mem.py" "$@"
+exec python -B -X utf8 "$(dirname "$0")/mem.py" "$@"
