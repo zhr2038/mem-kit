@@ -49,7 +49,26 @@ jobs:
             if [ "${RUNNER_OS}" = "Linux" ]; then
               sudo apt-get update && sudo apt-get install -y ripgrep
             elif [ "${RUNNER_OS}" = "macOS" ]; then
-              brew install ripgrep
+              # Avoid long source builds on hosted macOS. Pin both official archives.
+              case "$(uname -m)" in
+                x86_64)
+                  arch=x86_64
+                  digest=aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa
+                  ;;
+                arm64)
+                  arch=aarch64
+                  digest=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1
+                  ;;
+                *) exit 1 ;;
+              esac
+              name="ripgrep-16.0.0-${arch}-apple-darwin"
+              archive="$RUNNER_TEMP/$name.tar.gz"
+              curl --fail --location --silent --show-error --max-time 60 --retry 2 \
+                "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$name.tar.gz" -o "$archive"
+              printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+              tar -xzf "$archive" -C "$RUNNER_TEMP" "$name/rg"
+              echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+              export PATH="$RUNNER_TEMP/$name:$PATH"
             fi
           fi
           rg --version
